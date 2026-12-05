@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>my list</title>
+<style>
+  :root { --cream:#f7f1e5; --paper:#fffdf7; --ink:#403a32; --muted:#8b8174; --line:#ded5c6; --accent:#9a7654; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--cream); color:var(--ink); font:15px/1.5 Arial, sans-serif; }
+  main { width:min(760px, calc(100% - 32px)); margin:42px auto; }
+  h1 { font-size:27px; font-weight:600; margin:0 0 3px; }
+  .intro { margin:0 0 24px; color:var(--muted); font-size:14px; }
+  .summary { color:var(--muted); font-size:13px; margin-bottom:17px; }
+  .group { background:var(--paper); border:1px solid var(--line); border-radius:8px; margin:10px 0; overflow:hidden; }
+  .group-head { display:flex; align-items:center; gap:9px; padding:11px 13px; }
+  .toggle { border:0; background:transparent; color:var(--ink); cursor:pointer; padding:0; font-size:17px; width:22px; }
+  .group-name { font-weight:600; flex:1; }
+  .group-count { color:var(--muted); font-size:12px; }
+  .add { border:1px solid var(--line); background:#f8f3e9; color:var(--ink); border-radius:5px; padding:4px 9px; cursor:pointer; }
+  .entries { border-top:1px solid var(--line); padding:5px 13px 9px; }
+  .entry { display:flex; align-items:center; gap:9px; min-height:35px; border-bottom:1px solid #eee8dd; }
+  .entry:last-child { border-bottom:0; }
+  .entry input { accent-color:var(--accent); }
+  .entry-title { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .entry.done .entry-title { text-decoration:line-through; color:#a49a8d; }
+  .actions { display:flex; gap:4px; }
+  .actions button { border:0; background:transparent; color:var(--muted); cursor:pointer; padding:3px 5px; font-size:13px; }
+  .actions button:hover { color:var(--ink); text-decoration:underline; }
+  .empty { color:var(--muted); font-size:13px; padding:9px 0; }
+  dialog { width:min(360px, calc(100% - 30px)); border:1px solid var(--line); border-radius:9px; background:var(--paper); color:var(--ink); padding:18px; }
+  dialog::backdrop { background:#332b2255; }
+  dialog h2 { font-size:18px; font-weight:600; margin:0 0 13px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  dialog input, dialog select { width:100%; padding:8px; border:1px solid var(--line); border-radius:5px; background:white; color:var(--ink); font:inherit; }
+  .modal-actions { display:flex; justify-content:flex-end; gap:7px; margin-top:16px; }
+  .modal-actions button { padding:7px 12px; border:1px solid var(--line); border-radius:5px; background:#f8f3e9; color:var(--ink); cursor:pointer; }
+  .modal-actions .primary { background:#e8ddca; border-color:#cbb99f; }
+  @media(max-width:520px) { main{margin:25px auto}.group-head{padding:10px}.entries{padding-left:10px;padding-right:10px}.actions button{padding:4px} }
+</style>
+</head>
+<body>
+<main>
+  <h1>my list</h1>
+  <p class="intro">things to watch, play, and maybe actually finish</p>
+  <div class="summary" id="summary">Loading list...</div>
+  <div id="groups"></div>
+</main>
+
+<dialog id="editor">
+  <form id="editForm">
+    <h2 id="dialogTitle">add something</h2>
+    <label for="title">Title</label>
+    <input id="title" maxlength="120" required>
+    <label for="category">Category</label>
+    <select id="category">
+      <option>Movies</option><option>TV Shows</option><option>Anime</option><option>Games</option><option>Other</option>
+    </select>
+    <div class="modal-actions">
+      <button type="button" id="cancel">cancel</button>
+      <button type="submit" class="primary">save</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const categories = ["Movies", "TV Shows", "Anime", "Games", "Other"];
+let items = [];
+let editingId = null;
+const collapsed = new Set();
+const $ = id => document.getElementById(id);
+
+async function init() {
+  try {
+    const res = await fetch("./data.json", { cache: "no-store" });
+    if (!res.ok) throw new Error("Could not fetch data.json");
+    const baseData = await res.json();
+
+    // Merge local browser changes (if any) on top of data.json, or use data.json directly
+    const stored = localStorage.getItem("simple-cream-list-v2");
+    if (stored) {
+      const localItems = JSON.parse(stored);
+      const localMap = new Map(localItems.map(x => [x.id, x]));
+      // Keep everything from data.json (updated with any local checkmarks/edits) + any locally added items
+      const merged = baseData.map(x => localMap.has(x.id) ? localMap.get(x.id) : x);
+      const baseIds = new Set(baseData.map(x => x.id));
+      localItems.forEach(x => { if (!baseIds.has(x.id)) merged.unshift(x); });
+      items = merged;
+    } else {
+      items = baseData.map(x => ({ ...x, completed: !!x.completed }));
+    }
+  } catch (err) {
+    // Fallback if opened directly via file:// without a local web server
+    const stored = localStorage.getItem("simple-cream-list-v2");
+    items = stored ? JSON.parse(stored) : [];
+    if (!items.length) {
+      $("summary").textContent = "Note: Run on GitHub Pages or a local server to load data.json";
+      return;
+    }
+  }
+  render();
+}
+
+function save() {
+  localStorage.setItem("simple-cream-list-v2", JSON.stringify(items));
+}
+
+function openEditor(item = null, category = "Movies") {
+  editingId = item ? item.id : null;
+  $("dialogTitle").textContent = item ? "edit item" : "add to " + category;
+  $("title").value = item ? item.title : "";
+  $("category").value = item ? item.category : category;
+  $("editor").showModal();
+  $("title").focus();
+}
+
+function render() {
+  const done = items.filter(x => x.completed).length;
+  $("summary").textContent = `${items.length} items · ${done} completed`;
+  $("groups").innerHTML = "";
+
+  categories.forEach(category => {
+    const groupItems = items.filter(x => x.category === category);
+    const section = document.createElement("section");
+    section.className = "group";
+
+    const head = document.createElement("div");
+    head.className = "group-head";
+    const toggle = document.createElement("button");
+    toggle.className = "toggle";
+    toggle.textContent = collapsed.has(category) ? "+" : "−";
+    toggle.setAttribute("aria-label", collapsed.has(category) ? "Expand " + category : "Collapse " + category);
+    toggle.onclick = () => {
+      if (collapsed.has(category)) collapsed.delete(category);
+      else collapsed.add(category);
+      render();
+    };
+
+    const name = document.createElement("span");
+    name.className = "group-name";
+    name.textContent = category;
+    const count = document.createElement("span");
+    count.className = "group-count";
+    count.textContent = `${groupItems.filter(x => x.completed).length}/${groupItems.length}`;
+    const add = document.createElement("button");
+    add.className = "add";
+    add.textContent = "+";
+    add.title = "Add to " + category;
+    add.onclick = () => openEditor(null, category);
+    head.append(toggle, name, count, add);
+    section.append(head);
+
+    if (!collapsed.has(category)) {
+      const body = document.createElement("div");
+      body.className = "entries";
+      if (!groupItems.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "nothing here yet";
+        body.append(empty);
+      }
+      groupItems.forEach(item => {
+        const row = document.createElement("div");
+        row.className = "entry" + (item.completed ? " done" : "");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = !!item.completed;
+        check.setAttribute("aria-label", "Mark " + item.title + " complete");
+        check.onchange = () => { item.completed = check.checked; save(); render(); };
+        const title = document.createElement("span");
+        title.className = "entry-title";
+        title.textContent = item.title;
+        const actions = document.createElement("span");
+        actions.className = "actions";
+        const edit = document.createElement("button");
+        edit.textContent = "edit";
+        edit.onclick = () => openEditor(item);
+        const remove = document.createElement("button");
+        remove.textContent = "remove";
+        remove.onclick = () => {
+          if (confirm(`Remove "${item.title}"?`)) {
+            items = items.filter(x => x.id !== item.id);
+            save(); render();
+          }
+        };
+        actions.append(edit, remove);
+        row.append(check, title, actions);
+        body.append(row);
+      });
+      section.append(body);
+    }
+    $("groups").append(section);
+  });
+}
+
+$("editForm").onsubmit = e => {
+  e.preventDefault();
+  const title = $("title").value.trim();
+  if (!title) return;
+  const category = $("category").value;
+  if (editingId !== null) {
+    const item = items.find(x => x.id === editingId);
+    if (item) { item.title = title; item.category = category; }
+  } else {
+    items.unshift({ id: Date.now() + Math.random(), title, category, completed: false });
+    collapsed.delete(category);
+  }
+  save(); $("editor").close(); render();
+};
+$("cancel").onclick = () => $("editor").close();
+
+init();
+</script>
+</body>
+</html>
